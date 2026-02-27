@@ -1,3 +1,4 @@
+# services/code_generator/run.py
 """Main entry point for code generator service."""
 from typing import Dict, Any, Optional
 from lib.context_engine import build_generator_context, DEFAULT_PCF_TABLE

@@ -1,3 +1,4 @@
+# lib/code_generator_airtable_persistence.py
 """Helpers to persist generated repository structures into Airtable."""
 
 from __future__ import annotations

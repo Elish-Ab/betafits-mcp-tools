@@ -1,3 +1,4 @@
+# apps/workflow_cli/main.py
 """CLI harness for invoking the LangGraph workflow end-to-end."""
 import argparse
 import json

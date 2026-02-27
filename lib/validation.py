@@ -1,3 +1,4 @@
+# lib/validation.py
 """Validation helpers shared across services and entrypoints."""
 
 from __future__ import annotations

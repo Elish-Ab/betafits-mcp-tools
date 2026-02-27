@@ -1,3 +1,4 @@
+# lib/state.py
 """State definition for the LangGraph workflow."""
 
 from typing import Any, Dict, Optional, TypedDict

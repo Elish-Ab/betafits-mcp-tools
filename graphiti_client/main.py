@@ -1,3 +1,4 @@
+# graphiti_client/main.py
 from graphiti_core import Graphiti
 from graphiti_core.llm_client.gemini_client import GeminiClient, LLMConfig
 from graphiti_core.llm_client.openai_client import LLMConfig, OpenAIClient

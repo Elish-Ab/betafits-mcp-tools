@@ -1,3 +1,4 @@
+# lib/context_engine.py
 """Central context engine for shared Airtable and docs context loading."""
 from __future__ import annotations
 

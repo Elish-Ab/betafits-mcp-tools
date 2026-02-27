@@ -1,3 +1,4 @@
+# services/code_enhancer/prompt.py
 """Prompt builder for repository enhancement requests."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# lib/tool_registry.py
 """Tool registry for Airtable context fetching tools."""
 from typing import Any, Dict, List
 from lib.airtable_client import (

@@ -1,3 +1,4 @@
+# services/code_generator/chain.py
 """LangChain pipeline for code generation with multi-step process."""
 from typing import Dict, Any, List
 from pathlib import Path

@@ -1,3 +1,4 @@
+# lib/llm_client.py
 """LLM client for OpenRouter integration."""
 import time
 from datetime import datetime, timedelta

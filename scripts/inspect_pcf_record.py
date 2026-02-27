@@ -1,3 +1,4 @@
+# scripts/inspect_pcf_record.py
 import os
 import sys
 from dotenv import load_dotenv

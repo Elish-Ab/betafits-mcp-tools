@@ -1,3 +1,4 @@
+# lib/airtable_client.py
 """Airtable client for fetching fields from repositories, folders, and files tables."""
 from typing import List, Dict, Any
 import logging

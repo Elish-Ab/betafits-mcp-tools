@@ -1,3 +1,4 @@
+# apps/api/main.py
 """FastAPI entrypoint for local tool testing."""
 from __future__ import annotations
 
