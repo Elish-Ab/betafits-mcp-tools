@@ -1,34 +1,23 @@
-"""Prompt templates for Backlog Planner tool."""
+"""Prompt templates for Backlog Planner."""
 
 
-def create_review_prompt(title: str, item_type: str, description: str) -> str:
-    """Create prompt for reviewing a backlog item."""
-    return f"""Review this backlog item:
+def create_classification_prompt(text: str) -> str:
+    """Create prompt for LLM classification."""
+    return f"""Classify this text into: DEFECT, FEATURE, USER_STORY, or TASK.
 
-Title: {title}
-Type: {item_type}
-Description: {description}
+Text: "{text}"
 
 Respond with JSON:
 {{
-    "approved": true/false,
-    "feedback": "review comments",
-    "suggested_changes": {{
-        "title": "improved title if needed",
-        "priority": "suggested priority"
-    }}
+    "type": "defect|feature|user_story|task",
+    "confidence": 0.0-1.0
 }}"""
 
 
 def create_extraction_prompt(transcript: str) -> str:
-    """Create prompt for extracting items from transcript."""
-    return f"""Extract all action items from this meeting transcript:
+    """Create prompt for extracting items."""
+    return f"""Extract action items from this meeting transcript:
 
 {transcript}
 
-For each item, identify:
-1. The action item text
-2. Type: defect/feature/user_story/task
-3. Who mentioned it (if clear)
-
-Respond with JSON array of items."""
+Respond with JSON array of items with text and type."""

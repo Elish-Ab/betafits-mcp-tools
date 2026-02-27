@@ -1,14 +1,15 @@
-"""I/O Adapters for Backlog Planner."""
+"""I/O utilities for Backlog Planner."""
 
-from typing import Dict, List, Any
 import json
+from typing import Dict, Any
 
 
 def parse_transcript_file(file_path: str) -> str:
-    """Parse a transcript file into plain text."""
+    """Read transcript from file."""
     with open(file_path, 'r', encoding='utf-8') as f:
         content = f.read()
     
+    # Try to parse as JSON
     try:
         data = json.loads(content)
         if isinstance(data, dict) and 'transcript' in data:
@@ -19,29 +20,14 @@ def parse_transcript_file(file_path: str) -> str:
     return content
 
 
-def format_backlog_item_for_display(item: Dict[str, Any]) -> str:
-    """Format a backlog item for display."""
-    classification = item.get('classification', {})
-    pcf = item.get('linked_pcf', {})
+def format_output(result: Dict[str, Any], as_json: bool = False) -> str:
+    """Format result for output."""
+    if as_json:
+        return json.dumps(result, indent=2)
     
-    return f"""📋 {item.get('text', '')[:100]}
-   Type: {classification.get('type', 'unknown').upper()}
-   Confidence: {classification.get('confidence', 0.0):.0%}
-   PCF: {pcf.get('pcf_name', 'Unknown')}
-   Status: {item.get('status', 'unknown')}
-"""
-
-
-def convert_to_airtable_format(item: Dict[str, Any]) -> Dict[str, Any]:
-    """Convert internal format to Airtable record."""
-    classification = item.get('classification', {})
-    pcf = item.get('linked_pcf', {})
-    
-    return {
-        "Title": item.get('text', '')[:100],
-        "Description": item.get('text', ''),
-        "Type": classification.get('type', 'task').capitalize(),
-        "Status": item.get('status', 'New').replace('_', ' ').title(),
-        "Linked PCF": [pcf.get('pcf_id')] if pcf.get('pcf_id') else [],
-        "Confidence Score": classification.get('confidence', 0.0)
-    }
+    lines = [
+        f"Processed: {result['processed']}",
+        f"Items found: {result['summary']['total']}",
+        f"By type: {result['summary']['by_type']}"
+    ]
+    return "\n".join(lines)
