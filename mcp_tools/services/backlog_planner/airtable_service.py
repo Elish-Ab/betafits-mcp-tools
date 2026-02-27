@@ -4,6 +4,8 @@ import os
 from typing import Dict, Optional, Any
 from datetime import datetime
 
+from dotenv import load_dotenv
+load_dotenv() 
 # Load from environment variables
 BASE_ID = os.getenv("AIRTABLE_MASTER_PROJECTS_BASE_ID", "")
 AIRTABLE_TOKEN = os.getenv("AIRTABLE_API_TOKEN", "")
