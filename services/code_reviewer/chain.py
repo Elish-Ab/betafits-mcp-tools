@@ -254,117 +254,70 @@ Respond with ONLY JSON:
     }
 
 
-def step2_grade_repository(selected_repo: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Step 2: Grade the selected repository at THREE levels:
-    - Repository level (overall grades)
-    - Folder level (grades and assessment per folder)
-    - File level (bugginess and improvement suggestions per file)
-    
-    Uses:
-    - BETAFITS_CODE_GRADING_RUBRIC.md for grading criteria
-    - CODING_STYLE.md for style compliance
-    - ENGINEERING_STANDARD.md for architecture and structure compliance
-    """
-    if not selected_repo:
-        return {"error": "No repository selected for review"}
-    
-    grading_rubric = context.get("grading_rubric", "")
-    coding_style = context.get("coding_style", "")
-    engineering_standard = context.get("engineering_standard", "")
-    preferred_libraries = context.get("preferred_libraries", [])
-    pcf_context = context.get("pcf_context")
-    pcf_context_text = json.dumps(pcf_context, indent=2, default=str) if pcf_context else "None provided."
-    pcf_documents_summary = context.get("pcf_documents_summary", "") or "None provided."
-    
-    preferred_lib_names = []
-    for lib in preferred_libraries:
-        fields = lib.get("fields", {})
-        for name_field in ["Name", "Library Name", "Package Name", "name"]:
-            if name_field in fields:
-                preferred_lib_names.append(fields[name_field])
-                break
-    
-    repo_name = selected_repo.get("name", "Unknown Repository")
-    repo_fields = selected_repo.get("fields", {})
-    repo_folders = selected_repo.get("folders", [])
-    repo_files = selected_repo.get("files", [])
-    
-    # Build folder summaries with their files
-    folder_summaries = []
-    for folder in repo_folders:
-        folder_fields = folder.get("fields", {})
-        folder_files = folder.get("files", [])
-        
-        file_list = []
-        for f in folder_files[:5]:
-            ff = f.get("fields", {})
-            file_list.append({
-                "file_name": ff.get("File Name", ff.get("Name", "unknown")),
-                "language": ff.get("Language", ""),
-            })
-        
-        folder_path = folder_fields.get("Folder Path", folder_fields.get("Path", ""))
-        if not folder_path:
-            folder_path = folder_fields.get("Folder: ROI", folder_fields.get("Folder", "Unknown"))
-        
-        folder_summaries.append({
-            "folder_id": folder.get("id"),
-            "path": folder_path,
-            "description": (folder_fields.get("Description", "") or "")[:100],
-            "file_count": len(folder_files),
-            "sample_files": file_list,
-        })
-    
-    # Build file summaries and capture actual source details for evaluation
-    file_summaries = []
-    file_loc_map: Dict[str, int] = {}
-    max_files_for_prompt = 40
-    max_preview_chars = 1200
-    for file_record in repo_files[:max_files_for_prompt]:
+def _build_file_loc_map(repo_files: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Compute lines-of-code for every file in the repo."""
+    loc_map: Dict[str, int] = {}
+    for file_record in repo_files:
         file_fields = file_record.get("fields", {})
-        source_code = (
-            file_fields.get("Source Code")
-            or file_fields.get("source_code")
-            or ""
-        )
-        source_code = source_code or ""
-        trimmed_source = source_code.strip()
-        preview = trimmed_source[:max_preview_chars]
-        if trimmed_source and len(trimmed_source) > max_preview_chars:
-            remaining = len(trimmed_source) - max_preview_chars
-            preview = f"{preview}\n... [truncated {remaining} chars]"
-        lines_of_code_field = file_fields.get("Lines of Code")
-        if isinstance(lines_of_code_field, int) and lines_of_code_field > 0:
-            loc_value = lines_of_code_field
-        elif trimmed_source:
-            loc_value = sum(1 for line in trimmed_source.splitlines() if line.strip())
+        fid = file_record.get("id")
+        loc_field = file_fields.get("Lines of Code")
+        if isinstance(loc_field, int) and loc_field > 0:
+            loc_map[fid] = loc_field
         else:
-            loc_value = 0
-        file_id = file_record.get("id")
-        file_loc_map[file_id] = loc_value
-        file_summaries.append({
-            "file_id": file_id,
-            "file_name": file_fields.get("File Name", file_fields.get("Name", "unknown")),
-            "file_path": file_fields.get("Relative File Path", file_fields.get("Path", "")),
-            "language": file_fields.get("Language", ""),
-            "lines_of_code": loc_value,
-            "source_code_excerpt": preview,
-        })
-    
-    prompt = f"""You are an expert code reviewer evaluating a repository against Betafits standards.
+            src = (file_fields.get("Source Code") or file_fields.get("source_code") or "").strip()
+            loc_map[fid] = sum(1 for line in src.splitlines() if line.strip())
+    return loc_map
 
-=== BETAFITS CODE GRADING RUBRIC ===
-{grading_rubric}
+
+# Predefined options for the Airtable "Room for Improvement" select field.
+ROOM_FOR_IMPROVEMENT_OPTIONS = [
+    "Improve Error Handling",
+    "Add Input Validation",
+    "Refactor for Readability",
+    "Add Documentation",
+    "Add Logging",
+    "Modularize Code",
+    "Improve Performance",
+    "Add Tests",
+    "Enhance Security",
+    "Secure Secrets",
+    "Manage Dummy Data",
+    "Use Native APIs",
+]
+
+
+def _call_a_structure_analysis(
+    repo_name: str,
+    repo_id: str,
+    repo_description: str,
+    folder_summaries: List[Dict[str, Any]],
+    engineering_standard: str,
+    grading_rubric: str,
+    coding_style: str,
+    preferred_lib_names: List[str],
+    pcf_context_text: str,
+    pcf_documents_summary: str,
+) -> Dict[str, Any]:
+    """
+    Call A — Structure & folder analysis.
+
+    Focuses exclusively on folder layout, naming conventions, and separation
+    of concerns against the Engineering Standard. No file source code needed.
+    Returns folder-level grades and overall structural findings.
+    """
+    prompt = f"""You are a software architect reviewing the folder structure of the '{repo_name}' repository.
 
 === BETAFITS ENGINEERING STANDARD ===
-{engineering_standard[:2500]}
+{engineering_standard[:3000]}
+
+=== BETAFITS CODE GRADING RUBRIC ===
+{grading_rubric[:1500]}
 
 === CODING STYLE GUIDELINES ===
-{coding_style[:1000] if coding_style else "Standard best practices"}
+{coding_style[:600] if coding_style else "Standard best practices"}
 
 === PREFERRED LIBRARIES ===
-{json.dumps(preferred_lib_names[:15], indent=2)}
+{json.dumps(preferred_lib_names[:10], indent=2)}
 
 === PCF CONTEXT (OPTIONAL) ===
 {pcf_context_text}
@@ -372,144 +325,367 @@ def step2_grade_repository(selected_repo: Dict[str, Any], context: Dict[str, Any
 === PCF DOCUMENTS (OPTIONAL) ===
 {pcf_documents_summary}
 
-=== REPOSITORY TO REVIEW ===
+=== REPOSITORY ===
 Name: {repo_name}
-ID: {selected_repo.get("id")}
-Description: {repo_fields.get("Description", "No description")}
+ID: {repo_id}
+Description: {repo_description}
 
 FOLDERS ({len(folder_summaries)} total):
 {json.dumps(folder_summaries, indent=2)}
 
-FILES ({len(file_summaries)} of {len(repo_files)} total):
-{json.dumps(file_summaries, indent=2)}
+=== YOUR TASK ===
+Analyse ONLY the folder structure and architecture. Do NOT assess individual file code.
+Evaluate:
+1. Do top-level folders match the Engineering Standard (apps/, services/, workflows/, lib/, tests/)?
+2. Is there clear separation of concerns between layers?
+3. Are folder names snake_case and self-descriptive?
+4. Are there any misplaced files or responsibilities?
 
-Each file entry includes a `source_code_excerpt` (first {max_preview_chars} chars of the actual code). Use that snippet to evaluate bugginess and improvement opportunities. The `lines_of_code` value has been computed directly from the source and should be reused in your output.
-
-=== REVIEW INSTRUCTIONS ===
-Review at THREE levels:
-
-1. REPOSITORY level:
-   - Overall grade (A-F) and grades for all 9 rubric areas
-   - Check compliance with Engineering Standard (folder structure, separation of concerns)
-   - Check if logic and orchestration are properly separated
-
-2. FOLDER level:
-   - Grade each folder (A-F)
-   - Check if folder follows Engineering Standard structure (apps/, services/, workflows/, lib/, tests/)
-   - Verify folder responsibilities match the standard
-
-3. FILE level:
-   - Bugginess assessment (low/medium/high)
-   - Improvement suggestions
-   - Check naming conventions (snake_case)
+Grade each folder (A–F) with a 1-sentence explanation.
 
 Respond with ONLY this JSON:
 ```json
 {{
-    "repo_id": "{selected_repo.get("id")}",
-    "name": "{repo_name}",
-    "overall_grade": "<A-F>",
-    "summary": "<1-2 sentence summary including Engineering Standard compliance>",
-    "suggestions": ["<suggestion 1>", "<suggestion 2>", "<suggestion 3>"],
-    "libraries_used": [],
-    "security_flags": [],
+    "structure_summary": "<2-3 sentences on overall architecture quality>",
     "engineering_standard_compliance": {{
         "folder_structure": "<compliant|partial|non-compliant>",
         "separation_of_concerns": "<compliant|partial|non-compliant>",
         "naming_conventions": "<compliant|partial|non-compliant>",
-        "notes": "<brief note on compliance>"
+        "notes": "<brief note>"
     }},
-    "grades": {{
-        "repo_structure": "<grade>",
-        "code_quality": "<grade>",
-        "documentation": "<grade>",
-        "security_practices": "<grade>",
-        "modularity_testability": "<grade>",
-        "dependency_management": "<grade>",
-        "performance": "<grade>",
-        "error_handling": "<grade>",
-        "style_guide_compliance": "<grade>"
-    }},
+    "structure_grade": "<A-F>",
     "folders": [
         {{
             "folder_id": "<id>",
             "folder_path": "<path>",
-            "overall_grade": "<grade>",
-            "summary": "<1 sentence including Engineering Standard compliance>",
+            "overall_grade": "<A-F>",
+            "summary": "<1 sentence: what this folder does and if it follows the standard>",
             "file_count": <num>
         }}
     ],
-    "files": [
-        {{
-            "file_id": "<id>",
-            "file_path": "<path>",
-            "file_name": "<name>",
-            "language": "<lang>",
-            "bugginess": "<low|medium|high>",
-            "room_for_improvement": "<suggestion>",
-            "lines_of_code": <num>
-        }}
-    ]
+    "structural_issues": ["<issue 1>", "<issue 2>"]
 }}
 ```
 """
-    
     response = call_llm(prompt, model="google/gemini-2.0-flash-001")
-    review = extract_json_from_text(response)
-    
-    if review and isinstance(review, dict):
-        for file_entry in review.get("files", []):
-            file_id = file_entry.get("file_id")
-            if file_id in file_loc_map:
-                file_entry["lines_of_code"] = file_loc_map[file_id]
-    
-    if not review:
-        # Fallback structure
-        review = {
-            "repo_id": selected_repo.get("id"),
-            "name": repo_name,
+    return extract_json_from_text(response) or {}
+
+
+def _call_b_file_batch(
+    repo_name: str,
+    file_batch: List[Dict[str, Any]],
+    coding_style: str,
+    engineering_standard: str,
+    batch_num: int,
+    total_batches: int,
+) -> List[Dict[str, Any]]:
+    """
+    Call B — Per-file analysis (batches of 15).
+
+    For each file: assess Bugginess (High/Medium/Low) and identify which
+    Room for Improvement categories apply based on the actual source code.
+    Results map directly to the Airtable Files table columns.
+    """
+    MAX_PREVIEW = 500
+    options_str = ", ".join(f'"{o}"' for o in ROOM_FOR_IMPROVEMENT_OPTIONS)
+
+    file_entries = []
+    for file_record in file_batch:
+        ff = file_record.get("fields", {})
+        src = (ff.get("Source Code") or ff.get("source_code") or "").strip()
+        preview = src[:MAX_PREVIEW]
+        if len(src) > MAX_PREVIEW:
+            preview += f"\n...[{len(src) - MAX_PREVIEW} more chars]"
+        file_entries.append({
+            "file_id": file_record.get("id"),
+            "file_name": ff.get("File Name", ff.get("Name", "unknown")),
+            "file_path": ff.get("Relative File Path", ff.get("Path", "")),
+            "language": ff.get("Language", ""),
+            "source_code_excerpt": preview,
+        })
+
+    prompt = f"""You are a code reviewer assessing individual files in the '{repo_name}' repository (batch {batch_num}/{total_batches}).
+
+=== CODING STYLE GUIDELINES ===
+{coding_style[:800] if coding_style else "Standard best practices"}
+
+=== ENGINEERING STANDARD (summary) ===
+{engineering_standard[:800]}
+
+=== AVAILABLE "Room for Improvement" OPTIONS ===
+Choose one or more from this exact list (comma-separated):
+{options_str}
+
+=== FILES TO REVIEW ===
+{json.dumps(file_entries, indent=2)}
+
+=== YOUR TASK ===
+For EACH file:
+- **bugginess**: "High" if there are likely runtime errors or crashes, "Medium" if there are code smells or logic issues, "Low" if the code is clean.
+- **room_for_improvement**: One or more options from the list above that apply to this file, as a comma-separated string (e.g. "Add Documentation, Add Tests"). Use the EXACT option names.
+
+Respond with ONLY this JSON array:
+```json
+[
+    {{
+        "file_id": "<id>",
+        "file_name": "<name>",
+        "file_path": "<path>",
+        "language": "<lang>",
+        "bugginess": "<High|Medium|Low>",
+        "room_for_improvement": "<option1, option2, ...>"
+    }}
+]
+```
+"""
+    response = call_llm(prompt, model="google/gemini-2.0-flash-001")
+    result = extract_json_from_text(response)
+    return result if isinstance(result, list) else []
+
+
+def _call_c_repo_summary(
+    repo_name: str,
+    repo_id: str,
+    structure_analysis: Dict[str, Any],
+    file_results: List[Dict[str, Any]],
+    grading_rubric: str,
+    preferred_lib_names: List[str],
+) -> Dict[str, Any]:
+    """
+    Call C — Overall repo summary.
+
+    Takes the structure analysis (Call A) and file-level findings (Call B)
+    to produce overall grades and recommendations for the repository.
+    """
+    # Aggregate bugginess counts
+    bug_counts = {"High": 0, "Medium": 0, "Low": 0}
+    for f in file_results:
+        b = (f.get("bugginess") or "").capitalize()
+        if b in bug_counts:
+            bug_counts[b] += 1
+
+    # Top improvements (frequency)
+    improvement_freq: Dict[str, int] = {}
+    for f in file_results:
+        raw = f.get("room_for_improvement") or ""
+        for item in raw.split(","):
+            item = item.strip()
+            if item:
+                improvement_freq[item] = improvement_freq.get(item, 0) + 1
+    top_improvements = sorted(improvement_freq, key=lambda k: improvement_freq[k], reverse=True)[:5]
+
+    prompt = f"""You are a senior engineering reviewer producing the final summary for the '{repo_name}' repository.
+
+=== BETAFITS CODE GRADING RUBRIC ===
+{grading_rubric}
+
+=== PREFERRED LIBRARIES ===
+{json.dumps(preferred_lib_names[:10], indent=2)}
+
+=== STRUCTURE ANALYSIS RESULTS ===
+{json.dumps(structure_analysis, indent=2)}
+
+=== FILE ANALYSIS SUMMARY ===
+Total files reviewed: {len(file_results)}
+Bugginess breakdown: {json.dumps(bug_counts)}
+Top improvement areas: {json.dumps(top_improvements)}
+
+=== YOUR TASK ===
+Based on the structure analysis and file findings, produce the overall repository grades and recommendations.
+Be concise. Use the grading rubric for the 9 grade categories.
+
+Respond with ONLY this JSON:
+```json
+{{
+    "repo_id": "{repo_id}",
+    "name": "{repo_name}",
+    "overall_grade": "<A-F>",
+    "summary": "<2-3 sentence overall assessment>",
+    "suggestions": ["<top suggestion 1>", "<top suggestion 2>", "<top suggestion 3>"],
+    "libraries_used": [],
+    "security_flags": [],
+    "grades": {{
+        "repo_structure": "<A-F>",
+        "code_quality": "<A-F>",
+        "documentation": "<A-F>",
+        "security_practices": "<A-F>",
+        "modularity_testability": "<A-F>",
+        "dependency_management": "<A-F>",
+        "performance": "<A-F>",
+        "error_handling": "<A-F>",
+        "style_guide_compliance": "<A-F>"
+    }}
+}}
+```
+"""
+    response = call_llm(prompt, model="google/gemini-2.0-flash-001")
+    return extract_json_from_text(response) or {}
+
+
+def step2_grade_repository(selected_repo: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Step 2: Three-call grading pipeline.
+
+    Call A — Structure & folder analysis (no source code).
+    Call B  — Per-file Bugginess + Room for Improvement (batches of 15).
+    Call C  — Overall repo summary combining A + B findings.
+    """
+    if not selected_repo:
+        return {"error": "No repository selected for review"}
+
+    grading_rubric = context.get("grading_rubric", "")
+    coding_style = context.get("coding_style", "")
+    engineering_standard = context.get("engineering_standard", "")
+    preferred_libraries = context.get("preferred_libraries", [])
+    pcf_context = context.get("pcf_context")
+    pcf_context_text = json.dumps(pcf_context, indent=2, default=str) if pcf_context else "None provided."
+    pcf_documents_summary = context.get("pcf_documents_summary", "") or "None provided."
+
+    preferred_lib_names: List[str] = []
+    for lib in preferred_libraries:
+        fields = lib.get("fields", {})
+        for name_field in ["Name", "Library Name", "Package Name", "name"]:
+            if name_field in fields:
+                preferred_lib_names.append(fields[name_field])
+                break
+
+    repo_name = selected_repo.get("name", "Unknown Repository")
+    repo_id = selected_repo.get("id", "")
+    repo_fields = selected_repo.get("fields", {})
+    repo_folders = selected_repo.get("folders", [])
+    repo_files = selected_repo.get("files", [])
+
+    file_loc_map = _build_file_loc_map(repo_files)
+
+    # Build folder summaries (path + file count + sample file names — no source code)
+    folder_summaries: List[Dict[str, Any]] = []
+    for folder in repo_folders:
+        folder_fields = folder.get("fields", {})
+        folder_files = folder.get("files", [])
+        folder_path = (
+            folder_fields.get("Folder Path")
+            or folder_fields.get("Path")
+            or folder_fields.get("Folder: ROI")
+            or folder_fields.get("Folder")
+            or "Unknown"
+        )
+        sample_files = [
+            {
+                "file_name": f.get("fields", {}).get("File Name", "unknown"),
+                "language": f.get("fields", {}).get("Language", ""),
+            }
+            for f in folder_files[:3]
+        ]
+        folder_summaries.append({
+            "folder_id": folder.get("id"),
+            "path": folder_path,
+            "description": (folder_fields.get("Description", "") or "")[:80],
+            "file_count": len(folder_files),
+            "sample_files": sample_files,
+        })
+
+    # ── Call A: structure & folder analysis ──────────────────────────────────
+    print("  Call A: Analysing folder structure...")
+    structure_analysis = _call_a_structure_analysis(
+        repo_name=repo_name,
+        repo_id=repo_id,
+        repo_description=repo_fields.get("Description", "No description"),
+        folder_summaries=folder_summaries,
+        engineering_standard=engineering_standard,
+        grading_rubric=grading_rubric,
+        coding_style=coding_style,
+        preferred_lib_names=preferred_lib_names,
+        pcf_context_text=pcf_context_text,
+        pcf_documents_summary=pcf_documents_summary,
+    )
+    print(f"    Structure grade: {structure_analysis.get('structure_grade', 'N/A')}")
+    print(f"    Folders graded: {len(structure_analysis.get('folders', []))}")
+
+    # ── Call B+: per-file analysis in batches of 15 ──────────────────────────
+    FILE_BATCH_SIZE = 15
+    all_file_results: List[Dict[str, Any]] = []
+    batches = [repo_files[i:i + FILE_BATCH_SIZE] for i in range(0, len(repo_files), FILE_BATCH_SIZE)]
+    total_batches = len(batches)
+    print(f"  Call B: Reviewing {len(repo_files)} files in {total_batches} batch(es)...")
+
+    for batch_num, batch in enumerate(batches, start=1):
+        batch_results = _call_b_file_batch(
+            repo_name=repo_name,
+            file_batch=batch,
+            coding_style=coding_style,
+            engineering_standard=engineering_standard,
+            batch_num=batch_num,
+            total_batches=total_batches,
+        )
+        # Stamp LOC from our pre-computed map
+        for entry in batch_results:
+            fid = entry.get("file_id")
+            if fid and fid in file_loc_map:
+                entry["lines_of_code"] = file_loc_map[fid]
+        # Ensure every file in the batch has an entry (fallback if LLM skipped it)
+        returned_ids = {e.get("file_id") for e in batch_results}
+        for file_record in batch:
+            fid = file_record.get("id")
+            if fid not in returned_ids:
+                ff = file_record.get("fields", {})
+                batch_results.append({
+                    "file_id": fid,
+                    "file_name": ff.get("File Name", ff.get("Name", "unknown")),
+                    "file_path": ff.get("Relative File Path", ff.get("Path", "")),
+                    "language": ff.get("Language", ""),
+                    "bugginess": "Medium",
+                    "room_for_improvement": "Refactor for Readability",
+                    "lines_of_code": file_loc_map.get(fid, 0),
+                })
+        all_file_results.extend(batch_results)
+        print(f"    Batch {batch_num}/{total_batches}: {len(batch_results)} files reviewed")
+
+    # ── Call C: overall repo summary ─────────────────────────────────────────
+    print("  Call C: Generating overall repo summary...")
+    repo_summary = _call_c_repo_summary(
+        repo_name=repo_name,
+        repo_id=repo_id,
+        structure_analysis=structure_analysis,
+        file_results=all_file_results,
+        grading_rubric=grading_rubric,
+        preferred_lib_names=preferred_lib_names,
+    )
+
+    # ── Assemble final result ─────────────────────────────────────────────────
+    folders_result = structure_analysis.get("folders") or [
+        {
+            "folder_id": f.get("id"),
+            "folder_path": f.get("fields", {}).get("Folder Path", "Unknown"),
             "overall_grade": "C",
-            "summary": "Unable to generate detailed review.",
-            "suggestions": ["Manual review recommended"],
-            "libraries_used": [],
-            "security_flags": [],
-            "engineering_standard_compliance": {
-                "folder_structure": "unknown",
-                "separation_of_concerns": "unknown",
-                "naming_conventions": "unknown",
-                "notes": "Review required"
-            },
-            "grades": {
-                "repo_structure": "C", "code_quality": "C", "documentation": "C",
-                "security_practices": "C", "modularity_testability": "C",
-                "dependency_management": "C", "performance": "C",
-                "error_handling": "C", "style_guide_compliance": "C"
-            },
-            "folders": [
-                {
-                    "folder_id": f.get("id"),
-                    "folder_path": f.get("fields", {}).get("Folder Path", "Unknown"),
-                    "overall_grade": "C",
-                    "summary": "Review required",
-                    "file_count": len(f.get("files", []))
-                }
-                for f in repo_folders
-            ],
-            "files": [
-                {
-                    "file_id": f.get("id"),
-                    "file_path": f.get("fields", {}).get("Relative File Path", ""),
-                    "file_name": f.get("fields", {}).get("File Name", "unknown"),
-                    "language": f.get("fields", {}).get("Language", ""),
-                    "bugginess": "medium",
-                    "room_for_improvement": "Review required",
-                    "lines_of_code": file_loc_map.get(f.get("id"), f.get("fields", {}).get("Lines of Code", 0))
-                }
-                for f in repo_files[:30]
-            ]
+            "summary": "Review required",
+            "file_count": len(f.get("files", [])),
         }
-    
-    return review
+        for f in repo_folders
+    ]
+
+    return {
+        "repo_id": repo_id,
+        "name": repo_name,
+        "overall_grade": repo_summary.get("overall_grade", "C"),
+        "summary": repo_summary.get("summary", structure_analysis.get("structure_summary", "Review complete.")),
+        "suggestions": repo_summary.get("suggestions", structure_analysis.get("structural_issues", [])),
+        "libraries_used": repo_summary.get("libraries_used", []),
+        "security_flags": repo_summary.get("security_flags", []),
+        "engineering_standard_compliance": structure_analysis.get("engineering_standard_compliance", {
+            "folder_structure": "unknown",
+            "separation_of_concerns": "unknown",
+            "naming_conventions": "unknown",
+            "notes": "Review required",
+        }),
+        "grades": repo_summary.get("grades", {
+            "repo_structure": "C", "code_quality": "C", "documentation": "C",
+            "security_practices": "C", "modularity_testability": "C",
+            "dependency_management": "C", "performance": "C",
+            "error_handling": "C", "style_guide_compliance": "C",
+        }),
+        "folders": folders_result,
+        "files": all_file_results,
+    }
 
 
 def run_code_reviewer_chain(

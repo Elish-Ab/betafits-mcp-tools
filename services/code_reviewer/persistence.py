@@ -315,16 +315,24 @@ def _safe_file_update(record: Dict[str, Any]) -> bool:
     if not fields:
         return False
 
+    # Select fields that may have restricted options
+    select_fields = ["Room for Improvement", "Language", "Bugginess"]
+
     while fields:
         try:
             batch_update_files([{"id": record["id"], "fields": fields}])
             return True
         except Exception as exc:
             message = str(exc)
-            if "Insufficient permissions to create new select option" in message:
-                if "Room for Improvement" in fields:
-                    print("  Warning: Room for Improvement options not allowed. Skipping field for this file.")
-                    fields.pop("Room for Improvement", None)
+            if "Insufficient permissions to create new select option" in message or "INVALID_MULTIPLE_CHOICE_OPTIONS" in message:
+                removed = False
+                for select_field in select_fields:
+                    if select_field in fields:
+                        print(f"  Warning: Invalid select option in '{select_field}'. Skipping field for this file.")
+                        fields.pop(select_field)
+                        removed = True
+                        break
+                if removed:
                     continue
             unknown_field = _extract_unknown_field_name(exc)
             if unknown_field and unknown_field in fields:
