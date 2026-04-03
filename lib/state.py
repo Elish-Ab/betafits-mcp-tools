@@ -47,3 +47,8 @@ class WorkflowState(TypedDict):
 
     # Optional context files passed from CLI.
     context_files: Optional[list[str]]
+
+    # Output from the bug fixer node.
+    # Shape: phase_1_folder_selection, phase_2_patch_application,
+    # summary, defect, file_structure, and airtable_persistence (if persist=True).
+    bug_fixer_output: Optional[Dict[str, Any]]

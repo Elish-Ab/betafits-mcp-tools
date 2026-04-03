@@ -7,6 +7,7 @@ from lib.llm_client import call_llm
 # Available nodes that the brain can route to
 AVAILABLE_NODES = [
     "code_generator",
+    "bug_fixer",
     "pcf_parser",
     "pcf_writer",
     "code_refactor",
@@ -49,6 +50,10 @@ def mcp_brain_node(state: WorkflowState) -> WorkflowState:
 
 Available nodes:
 - code_generator: For generating new code
+- bug_fixer: For fixing a defect/bug in an existing repository. The message will be a
+             Defect ID. Examples: "Project Portal-QA Hub-bLI", "Project Portal-Login -0lm".
+             If the message looks like a short identifier with dashes separating a project
+             name, module name, and a short alphanumeric code, route to bug_fixer.
 - pcf_parser: For parsing/loading PCF context
 - pcf_writer: For writing/creating PCF files
 - code_refactor: For refactoring existing code
@@ -61,6 +66,7 @@ Decision guidance:
 - If repo_id or repo_name is provided, choose code_reviewer (unless the message clearly requests generation).
 - If a PCF record id is provided (pcf_record_id) and there is no meeting_record_id, choose code_generator.
 - If the message asks to parse/load PCF context, choose pcf_parser.
+- If only a message is provided and it looks like a Defect ID (short dashes-separated identifier), choose bug_fixer.
 
 Context:
 - message: {message or "None provided"}
