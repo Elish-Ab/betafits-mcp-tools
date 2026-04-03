@@ -646,5 +646,266 @@ IMPORTANT:
 - Make the code functional and complete
 
 Be mindful of token usage. Prioritize core functionality and essential files."""
-    
+
     return prompt
+
+
+# ── Bug Fixer Prompts (V3 Combined 2-Stage Pipeline) ──────────────────────────
+#
+# All bug fixer prompt logic is centralised here alongside the code generator
+# prompts, keeping chain and node files thin and free of LLM template strings.
+
+
+def render_folder_overview(folder_structure: List[Dict[str, Any]]) -> str:
+    """Render a compact description-only tree of the full folder/file structure.
+
+    No source code is included. Used in Stage 1 and as the base for the
+    annotated overview in Stage 2.
+    """
+    def render(folder: Dict[str, Any], indent: int = 0) -> str:
+        pad = "  " * indent
+        lines = [
+            f"{pad}📁 {folder['folder_path']}",
+            f"{pad}   {folder.get('description', '').strip()[:120] or 'N/A'}",
+        ]
+        for f in folder.get("files", []):
+            desc = f.get("description", "").strip()[:80]
+            desc_str = f" — {desc}" if desc else ""
+            lines.append(
+                f"{pad}   [{f['id']}] {f.get('relative_path') or f.get('file_name', f['id'])}"
+                f"{desc_str}"
+            )
+        for sub in folder.get("subfolders", []):
+            lines.append(render(sub, indent + 1))
+        return "\n".join(lines)
+
+    return "\n\n".join(render(f) for f in folder_structure)
+
+
+def render_annotated_overview(
+    folder_structure: List[Dict[str, Any]],
+    selection: Dict[str, Any],
+) -> str:
+    """Render the full folder/file structure annotated with Stage 1 verdicts.
+
+    Every folder is tagged [SELECTED — reason] or [REJECTED — reason].
+    """
+    selected_map: Dict[str, str] = {
+        s["folder_path"]: s["reason"] for s in selection.get("selected", [])
+    }
+    rejected_map: Dict[str, str] = {
+        r["folder_path"]: r["reason"] for r in selection.get("rejected", [])
+    }
+
+    def render(folder: Dict[str, Any], indent: int = 0) -> str:
+        pad = "  " * indent
+        path = folder["folder_path"]
+        if path in selected_map:
+            tag = f"[SELECTED — {selected_map[path]}]"
+        elif path in rejected_map:
+            tag = f"[REJECTED — {rejected_map[path]}]"
+        else:
+            tag = "[NOT EVALUATED BY STAGE 1]"
+
+        lines = [
+            f"{pad}📁 {path} {tag}",
+            f"{pad}   {folder.get('description', '').strip()[:120] or 'N/A'}",
+        ]
+        for f in folder.get("files", []):
+            desc = f.get("description", "").strip()[:80]
+            desc_str = f" — {desc}" if desc else ""
+            lines.append(
+                f"{pad}   [{f['id']}] "
+                f"{f.get('relative_path') or f.get('file_name', f['id'])}"
+                f"{desc_str}"
+            )
+        for sub in folder.get("subfolders", []):
+            lines.append(render(sub, indent + 1))
+        return "\n".join(lines)
+
+    return "\n\n".join(render(f) for f in folder_structure)
+
+
+def build_folder_select_prompt(
+    folder_structure_overview: str,
+    context: Dict[str, Any],
+) -> str:
+    """Build the Stage 1 prompt for lenient folder pre-selection (descriptions only)."""
+    defect = context["defect"]["fields"]
+    return f"""You are an expert software engineer analyzing a defect to decide which folders
+contain code that is possibly related to fixing this defect.
+
+# Defect
+Title: {defect.get('Defect Title')}
+Affected Module: {defect.get('Affected Module ', defect.get('Affected Module', 'N/A'))}
+Bug Type: {defect.get('Bug Type', 'N/A')}
+Severity: {defect.get('Severity', 'N/A')}
+Priority: {defect.get('Priority', 'N/A')}
+
+## Steps to Reproduce
+{defect.get('Steps to Reproduce', 'N/A')}
+
+## Actual vs Expected
+Actual: {defect.get('Actual Result', 'N/A')}
+Expected: {defect.get('Expected Results', 'N/A')}
+
+## Diagnosis & Fix Intelligence
+{defect.get('Bug Fixer Diagnosis', '')}
+{defect.get('Bug Fixer Fix plan', '')}
+{defect.get('Bug Fixer Patch Code', '')}
+
+# Full Codebase Structure
+{folder_structure_overview}
+
+# Task
+Select ALL folders that are **possibly or plausibly** related to this defect. Be very lenient —
+it is far better to include a folder that turns out to be irrelevant than to exclude a folder
+that contains the target file. Only exclude folders you are very confident have absolutely
+no connection to this defect.
+
+For EVERY folder in the structure above, provide a verdict: selected or rejected, with a
+clear reason. No folder may be omitted.
+
+Respond with a JSON object exactly like this:
+{{
+  "selected": [
+    {{ "folder_path": "exact/folder/path", "reason": "Why this folder may be relevant" }}
+  ],
+  "rejected": [
+    {{ "folder_path": "exact/folder/path", "reason": "Why this folder is definitely not relevant" }}
+  ]
+}}
+
+Use the EXACT `folder_path` strings shown in the structure above.
+CRITICAL: If a folder path starts with a prefix like "[Main: Name]" or "[Feature: Name]", you MUST include that complete prefix in your output. Do NOT strip the prefix.
+"""
+
+
+def build_combined_patch_prompt(
+    selection: Dict[str, Any],
+    source_files: Dict[str, Any],
+    annotated_overview: str,
+    available_paths: List[str],
+    selected_folders: List[Dict[str, Any]],
+    context: Dict[str, Any],
+) -> str:
+    """Build the Stage 2 prompt for combined file analysis and patch application."""
+    defect_fields = context.get("defect", {}).get("fields", {})
+    coding_style = context.get("coding_style", "")
+    engineering_standard = context.get("engineering_standard", "")
+
+    def collect_file_sections(folder: Dict[str, Any]) -> List[str]:
+        sections: List[str] = []
+        for f_stub in folder.get("files", []):
+            fid = f_stub["id"]
+            path = f_stub.get("relative_path") or f_stub.get("file_name", fid)
+            desc = f_stub.get("description", "").strip()
+            info = source_files.get(fid, {})
+            code = info.get("source_code", "(source code not available)")
+            sections.append(
+                f"### [{fid}] {path}\n"
+                + (f"Description: {desc}\n" if desc else "")
+                + f"Folder: {folder['folder_path']}\n"
+                + f"```\n{code}\n```"
+            )
+        for sub in folder.get("subfolders", []):
+            sections.extend(collect_file_sections(sub))
+        return sections
+
+    all_sections: List[str] = []
+    for folder in selected_folders:
+        all_sections.extend(collect_file_sections(folder))
+
+    source_block = (
+        "\n\n".join(all_sections)
+        if all_sections
+        else "No source files available for selected folders."
+    )
+    paths_block = (
+        "\n".join(f"  - {p}" for p in available_paths)
+        if available_paths
+        else "  (none)"
+    )
+
+    return f"""You are a senior software engineer responsible for applying a bug fix patch to a codebase.
+
+## HARD CONSTRAINTS — read these before anything else
+1. You may ONLY write a `fixed_files` entry whose key is a path from the
+   PERMITTED FILE PATHS list below. Any other path is strictly forbidden.
+   If the file the patch needs is NOT in that list → set decision to "decline".
+2. Do NOT invent, hallucinate, or guess file paths.
+3. Apply ONLY the changes described in the Patch Code. Nothing more.
+4. Do NOT refactor, rename, reformat, or reorganise beyond the literal patch.
+5. Do NOT add imports, functions, or logic unless the patch explicitly includes them.
+6. Do NOT remove code unless the patch explicitly removes it.
+7. Output the COMPLETE corrected source for the target file — do not truncate.
+8. A wrong patch is significantly worse than no patch. When in doubt → decline.
+
+## PERMITTED FILE PATHS (the ONLY paths allowed in fixed_files)
+{paths_block}
+
+---
+
+## Defect
+- Title: {defect_fields.get('Defect Title', 'N/A')}
+- Affected Module: {defect_fields.get('Affected Module ', defect_fields.get('Affected Module', 'N/A'))}
+- Diagnosis: {defect_fields.get('Bug Fixer Diagnosis', 'N/A')}
+
+## Patch to Apply
+### Fix Plan
+{defect_fields.get('Bug Fixer Fix plan', 'N/A')}
+
+### Patch Code
+{defect_fields.get('Bug Fixer Patch Code', 'N/A')}
+
+### Rationale
+{defect_fields.get('Bug Fixer Rationale', 'N/A')}
+
+---
+
+## Full Codebase Structure (with Stage 1 folder selection annotations)
+{annotated_overview}
+
+---
+
+## Source Code (selected folders only)
+{source_block}
+
+---
+
+## Coding Style
+{coding_style}
+
+## Engineering Standard
+{engineering_standard}
+
+---
+
+## Output Format
+Return ONLY valid JSON. Do NOT include any text outside the JSON block.
+
+If you can apply the patch confidently:
+```json
+{{
+  "decision": "apply",
+  "target_file_path": "relative/path/to/file",
+  "fixed_files": {{
+    "relative/path/to/file": "complete corrected source code"
+  }},
+  "edit_thinking": "Detailed explanation of what changed and why.",
+  "changes_justification": ["List any deviations from the patch. Empty list if applied exactly."]
+}}
+```
+
+If the target file is NOT in PERMITTED FILE PATHS or you cannot apply confidently:
+```json
+{{
+  "decision": "decline",
+  "target_file_path": "",
+  "fixed_files": {{}},
+  "edit_thinking": "What was examined and why a confident patch could not be applied.",
+  "decline_reason": "Specific reason.",
+  "changes_justification": []
+}}
+```
+"""

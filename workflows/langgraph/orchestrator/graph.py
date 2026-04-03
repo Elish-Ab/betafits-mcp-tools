@@ -7,10 +7,11 @@ from lib.state import WorkflowState
 from workflows.langgraph.orchestrator.nodes.brain_node import mcp_brain_node
 from workflows.langgraph.orchestrator.nodes.code_generator import code_generator_node
 from workflows.langgraph.orchestrator.nodes.code_reviewer import code_reviewer_node
+from workflows.langgraph.orchestrator.nodes.bug_fixer_node import bug_fixer_node
 from workflows.langgraph.orchestrator.nodes.pcf_parser import pcf_parser_node
 
 
-def route_after_brain(state: WorkflowState) -> Literal["code_generator", "code_reviewer", "pcf_parser", "END"]:
+def route_after_brain(state: WorkflowState) -> Literal["code_generator", "bug_fixer", "code_reviewer", "pcf_parser", "END"]:
     """
     Conditional routing function that routes based on the brain's LLM decision.
 
@@ -24,6 +25,8 @@ def route_after_brain(state: WorkflowState) -> Literal["code_generator", "code_r
 
     if next_node == "code_generator":
         return "code_generator"
+    if next_node == "bug_fixer":
+        return "bug_fixer"
     if next_node == "code_reviewer":
         return "code_reviewer"
     if next_node == "pcf_parser":
@@ -49,6 +52,9 @@ def create_graph() -> StateGraph:
     # Add the code generator node
     graph.add_node("code_generator", code_generator_node)
 
+    # Add the bug fixer node
+    graph.add_node("bug_fixer", bug_fixer_node)
+
     # Add the code reviewer node
     graph.add_node("code_reviewer", code_reviewer_node)
     # Add the PCF parser node
@@ -63,6 +69,7 @@ def create_graph() -> StateGraph:
         route_after_brain,
         {
             "code_generator": "code_generator",
+            "bug_fixer": "bug_fixer",
             "code_reviewer": "code_reviewer",
             "pcf_parser": "pcf_parser",
             END: END,
@@ -71,6 +78,8 @@ def create_graph() -> StateGraph:
 
     # Code generator routes to END
     graph.add_edge("code_generator", END)
+    # Bug fixer routes to END
+    graph.add_edge("bug_fixer", END)
     # Code reviewer routes to END (for now)
     graph.add_edge("code_reviewer", END)
     # PCF parser routes to END (for now)

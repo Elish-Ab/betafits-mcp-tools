@@ -25,3 +25,13 @@ if not AIRTABLE_API_KEY:
 
 if not AIRTABLE_BASE_ID:
     raise ValueError("AIRTABLE_BASE_ID not found in environment variables. Please set it in .env file.")
+
+# Bug fixer — cross-base IDs (separate from AIRTABLE_BASE_ID for clarity)
+DATA_STRATEGY_BASE_ID = os.getenv("DATA_STRATEGY_BASE_ID")
+MASTERS_PROJECT_BASE_ID = os.getenv("MASTERS_PROJECT_BASE_ID")
+
+if not DATA_STRATEGY_BASE_ID:
+    raise ValueError("DATA_STRATEGY_BASE_ID not set in .env")
+
+if not MASTERS_PROJECT_BASE_ID:
+    raise ValueError("MASTERS_PROJECT_BASE_ID not set in .env")

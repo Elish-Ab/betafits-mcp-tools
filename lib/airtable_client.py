@@ -4,7 +4,8 @@ from typing import List, Dict, Any
 import logging
 import os
 from pyairtable import Api
-from lib.config import AIRTABLE_API_KEY, AIRTABLE_BASE_ID
+from lib.config import AIRTABLE_API_KEY, AIRTABLE_BASE_ID, \
+    DATA_STRATEGY_BASE_ID, MASTERS_PROJECT_BASE_ID
 
 logger = logging.getLogger(__name__)
 
@@ -461,13 +462,19 @@ def _chunked(iterable: List[Dict[str, Any]], size: int) -> List[List[Dict[str, A
         yield iterable[i : i + size]
 
 
-def batch_update_records(table_name: str, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def batch_update_records(
+    table_name: str,
+    records: List[Dict[str, Any]],
+    base_id: str = None,
+) -> List[Dict[str, Any]]:
     """
     Batch update Airtable records for the specified table.
 
     Args:
         table_name: Name of the Airtable table to update.
         records: List of {"id": "<record_id>", "fields": {...}} payloads.
+        base_id: Optional Airtable base ID. Defaults to AIRTABLE_BASE_ID.
+                 Pass DATA_STRATEGY_BASE_ID for bug fixer file updates.
 
     Returns:
         List of updated record responses from Airtable.
@@ -475,7 +482,8 @@ def batch_update_records(table_name: str, records: List[Dict[str, Any]]) -> List
     if not records:
         return []
 
-    table = base.table(table_name)
+    working_base = Api(AIRTABLE_API_KEY).base(base_id) if base_id else base
+    table = working_base.table(table_name)
     updated: List[Dict[str, Any]] = []
 
     for chunk in _chunked(records, 10):  # Airtable batch limit
@@ -560,3 +568,129 @@ def batch_create_folders(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def batch_create_files(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Batch create file records."""
     return batch_create_records("Files", records)
+
+
+# ── Bug Fixer functions ───────────────────────────────────────────────────────
+# These use method-level base instantiation so the global `base` above is
+# never touched. Call sites must pass the appropriate base_id explicitly.
+
+_MASTERS_PCF_TABLE = "PCFs"
+_MASTERS_DEFECTS_TABLE = "Defects"
+
+
+def get_defect_record_by_id(
+    defect_id: str, base_id: str = AIRTABLE_BASE_ID
+) -> Dict[str, Any]:
+    """Search the Master's Project Defects table for a record matching the
+    given Defect ID (formula field). Returns the first match.
+    Raises ValueError if no matching record is found.
+    Pass base_id=MASTERS_PROJECT_BASE_ID at call site.
+    """
+    working_base = Api(AIRTABLE_API_KEY).base(base_id)
+    formula = f"{{Defect ID}} = '{defect_id}'"
+    records = working_base.table(_MASTERS_DEFECTS_TABLE).all(formula=formula)
+    if not records:
+        raise ValueError(
+            f"[BUG FIXER] No defect record found with Defect ID: '{defect_id}'"
+        )
+    rec = records[0]
+    return {"id": rec.get("id"), "fields": rec.get("fields", {})}
+
+
+def get_masters_project_pcf_record(
+    pcf_record_id: str, base_id: str = AIRTABLE_BASE_ID
+) -> Dict[str, Any]:
+    """Fetch a PCF record from the Master's Project base.
+    Returns record id + all fields (including PCF ID cross-base key).
+    Pass base_id=MASTERS_PROJECT_BASE_ID at call site.
+    """
+    working_base = Api(AIRTABLE_API_KEY).base(base_id)
+    record = working_base.table(_MASTERS_PCF_TABLE).get(pcf_record_id)
+    return {"id": record.get("id"), "fields": record.get("fields", {})}
+
+
+def get_pcf_folder_structure(
+    pcf_record_id: str, base_id: str = AIRTABLE_BASE_ID
+) -> Dict[str, Any]:
+    """Phase 1: Fetch folder structure from Data Strategy for a PCF — WITHOUT
+    source code. Recursively follows child folders. Self-references and cycles
+    are guarded via a visited set.
+    Pass base_id=DATA_STRATEGY_BASE_ID at call site.
+    """
+    working_base = Api(AIRTABLE_API_KEY).base(base_id)
+
+    formula = f"{{PCF id}} = '{pcf_record_id}'"
+    ds_pcf_records = working_base.table("PCFs").all(formula=formula)
+    if not ds_pcf_records:
+        raise ValueError(
+            f"No PCF record found in Data Strategy with PCF id = '{pcf_record_id}'"
+        )
+    pcf_fields = ds_pcf_records[0].get("fields", {})
+    top_level_folder_ids = pcf_fields.get("Link to Folders", [])
+
+    visited_folder_ids: set = set()
+
+    def fetch_folder_recursive(folder_id: str, depth: int = 0) -> Dict[str, Any]:
+        if folder_id in visited_folder_ids or depth > 10:
+            return None
+        visited_folder_ids.add(folder_id)
+
+        folder_rec = working_base.table("Folders").get(folder_id)
+        folder_fields = folder_rec.get("fields", {})
+
+        file_stubs: List[Dict[str, str]] = []
+        for file_id in folder_fields.get("Files (Link to Files)", []):
+            file_rec = working_base.table("Files").get(file_id)
+            ff = file_rec.get("fields", {})
+            file_stubs.append({
+                "id":            file_id,
+                "file_name":     ff.get("File Name", ""),
+                "relative_path": ff.get("Relative File Path") or ff.get("File Name", ""),
+                "description":   ff.get("Description", ""),
+            })
+
+        child_folders: List[Dict[str, Any]] = []
+        for child_id in folder_fields.get("Child Folder (Link To Folders)", []):
+            if child_id == folder_id:
+                continue
+            child = fetch_folder_recursive(child_id, depth + 1)
+            if child is not None:
+                child_folders.append(child)
+
+        return {
+            "id":          folder_id,
+            "folder_path": folder_fields.get("Folder Path", ""),
+            "description": folder_fields.get("Description", ""),
+            "files":       file_stubs,
+            "subfolders":  child_folders,
+        }
+
+    folders = [
+        fetch_folder_recursive(fid)
+        for fid in top_level_folder_ids
+        if fid not in visited_folder_ids
+    ]
+    folders = [f for f in folders if f is not None]
+    return {"folders": folders}
+
+
+def get_files_source_code(
+    file_ids: List[str], base_id: str = AIRTABLE_BASE_ID
+) -> Dict[str, Any]:
+    """Phase 2: Fetch full source code for a specific list of file record IDs.
+    Returns: { file_record_id: { file_name, relative_path, description, source_code } }
+    Only call this AFTER Phase 1 has selected which files are needed.
+    Pass base_id=DATA_STRATEGY_BASE_ID at call site.
+    """
+    working_base = Api(AIRTABLE_API_KEY).base(base_id)
+    result: Dict[str, Any] = {}
+    for file_id in file_ids:
+        rec = working_base.table("Files").get(file_id)
+        ff = rec.get("fields", {})
+        result[file_id] = {
+            "file_name":     ff.get("File Name", ""),
+            "relative_path": ff.get("Relative File Path") or ff.get("File Name", ""),
+            "description":   ff.get("Description", ""),
+            "source_code":   ff.get("Source Code", ""),
+        }
+    return result
